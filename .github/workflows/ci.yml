@@ -122,6 +122,17 @@ jobs:
           [ "$(stat -f %Lp "$MPDBAR_CONFIG")" = 600 ]
           "$PROBE" | grep -q '^OK$'
 
+      - name: Multi-server profiles (profiles, profile, --profile)
+        run: |
+          export MPDBAR_CONFIG="$RUNNER_TEMP/prof/config.json"
+          mkdir -p "$RUNNER_TEMP/prof"
+          printf '%s' '{"active_profile":"Dead","profiles":[{"name":"Dead","backend":"mpd","playlist":"ci-radios","mpd":{"host":"127.0.0.1","port":9}},{"name":"Live","backend":"mpd","playlist":"ci-radios","mpd":{"host":"127.0.0.1","port":6600}}]}' > "$MPDBAR_CONFIG"
+          "$PROBE" profiles | grep -q '^\* Dead'
+          "$PROBE" --profile Live | grep -q '^OK$'
+          "$PROBE" profile live | grep -q '^OK$'
+          [ "$(plutil -extract active_profile raw "$MPDBAR_CONFIG")" = Live ]
+          [ "$(stat -f %Lp "$MPDBAR_CONFIG")" = 600 ]
+
       - name: Menu bar and app icons
         run: |
           "$PROBE" render-icons "$RUNNER_TEMP/icons"

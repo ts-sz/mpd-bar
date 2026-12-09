@@ -26,12 +26,18 @@ package final class MPDConnection: @unchecked Sendable {
     private let queue = DispatchQueue(label: "mpd-bar.mpd")
     private var buffer = Data()
 
-    init(host: String, port: Int) throws {
+    init(host: String, port: Int, enableKeepalive: Bool = false) throws {
         guard let p = NWEndpoint.Port(rawValue: UInt16(clamping: port)), port > 0 else {
             throw PlayerError.unreachable("invalid port \(port)")
         }
         let tcp = NWProtocolTCP.Options()
         tcp.connectionTimeout = 5
+        if enableKeepalive {
+            tcp.enableKeepalive = true
+            tcp.keepaliveIdle = 30
+            tcp.keepaliveInterval = 10
+            tcp.keepaliveCount = 3
+        }
         connection = NWConnection(host: NWEndpoint.Host(host), port: p,
                                   using: NWParameters(tls: nil, tcp: tcp))
     }
@@ -244,6 +250,61 @@ public struct MPDClient: Sendable {
         if usePassword, !results.isEmpty { results.removeFirst() }
         return results
     }
+
+    /// Blocks on MPD's `idle` command until the server reports a change or `maxSeconds` elapses.
+    /// Throws on connection/auth failure so the caller falls back to timed sleep.
+    public func waitForIdle(maxSeconds: UInt64) async throws -> [String] {
+        let conn = try MPDConnection(host: host, port: port, enableKeepalive: true)
+        defer { conn.close() }
+        let timedOut = OnceFlag()
+
+        // Handshake + optional password under the normal short command timeout.
+        try await withTaskCancellationHandler {
+            try await withDeadline(seconds: timeoutSeconds + 2) {
+                try await conn.open()
+                let greeting = try await conn.readResponse()
+                guard greeting.last?.hasPrefix("OK MPD") == true else {
+                    throw PlayerError.protocolError("Not an MPD server.")
+                }
+                if let pw = self.password, !pw.isEmpty {
+                    try await conn.send("password " + Self.quote(pw) + "\n")
+                    let auth = try await conn.readResponse()
+                    if let ack = auth.first(where: { $0.hasPrefix("ACK ") }) {
+                        throw PlayerError.protocolError(Self.ackMessage(ack))
+                    }
+                }
+                try await conn.send("idle player mixer stored_playlist playlist\n")
+            }
+        } onCancel: {
+            conn.close()
+        }
+
+        let heartbeat = Task {
+            try await Task.sleep(nanoseconds: maxSeconds * 1_000_000_000)
+            _ = timedOut.claim()
+            conn.close()
+        }
+        defer { heartbeat.cancel() }
+
+        do {
+            let lines = try await withTaskCancellationHandler {
+                try await conn.readResponse()
+            } onCancel: {
+                conn.close()
+            }
+            if let ack = lines.first(where: { $0.hasPrefix("ACK ") }) {
+                throw PlayerError.protocolError(Self.ackMessage(ack))
+            }
+            return lines
+                .filter { $0.hasPrefix("changed: ") }
+                .map { String($0.dropFirst("changed: ".count)) }
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            // Heartbeat timer closed the idle socket cleanly after `maxSeconds`: not an error.
+            if !timedOut.claim() { return [] }
+            throw error
+        }
+    }
 }
 
 /// MPD over its native TCP protocol (direct connection, LAN or VPN).
@@ -330,5 +391,9 @@ public final class MPDBackend: PlayerBackend {
     /// MPD has no mute; `status.muted` stays nil so the UI never offers it.
     public func setMute(_ muted: Bool) async throws {
         throw PlayerError.protocolError("MPD has no mute: set the volume to 0 instead.")
+    }
+
+    public func waitForChange(maxSeconds: UInt64) async throws {
+        _ = try await client.waitForIdle(maxSeconds: maxSeconds)
     }
 }

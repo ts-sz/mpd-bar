@@ -41,9 +41,11 @@ Sources/MPDBarCore/            backends, models, config file, icons (no SwiftUI)
   MopidyBackend.swift          JSON-RPC 2.0 batches over URLSession
   MPDBackend.swift             MPDClient (one short TCP session per command list) + MPDBackend
   MenuBarIcon.swift            radio symbol + state badge (1x/2x/3x template) + AppIcon squircle iconset renderer
-Sources/MPDBar/                the app: NSStatusItem + NSPopover controller, AppModel (polling, actions), views
+Sources/MPDBar/                the app: NSStatusItem + NSPopover controller, AppModel (push + polling, actions), views
   AppLocation.swift            /Applications & ~/Applications check, atomic install, single-instance handoff
-  ConfigDraft.swift            ConnectionMode presets, ConfigDraft (panel draft -> AppConfig), PlaylistBrowser
+  ConfigDraft.swift            ConnectionMode presets, ProfileDraft, ConfigDraft (panel draft -> AppConfig), PlaylistBrowser
+  GlobalHotKeyController.swift Carbon RegisterEventHotKey global panel toggle (no Accessibility TCC required)
+  MediaKeyController.swift     opt-in MPNowPlayingInfoCenter + MPRemoteCommandCenter (F7-F9) integration
 Sources/MPDBarProbe/           mpdbar-probe: check, init, playlists [WORD], use NAME, render-icons, render-iconset; used by CI
 Sources/MPDBarTests/           standalone protocol, config, and icon test suite (runs with CLT alone, Swift 5 & 6)
 Resources/Info.plist           bundle metadata (LSUIElement, AppIcon, macOS 13)

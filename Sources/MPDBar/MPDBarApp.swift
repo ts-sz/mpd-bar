@@ -17,12 +17,18 @@ enum MPDBarMain {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var model: AppModel!
     private var statusBar: StatusBarController!
+    private var mediaKeys: MediaKeyController!
+    private var hotKey: GlobalHotKeyController!
     private var activateObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         model = AppModel()
         installMainMenu()
         statusBar = StatusBarController(model: model)
+        mediaKeys = MediaKeyController(model: model)
+        hotKey = GlobalHotKeyController(model: model) { [weak self] in
+            self?.statusBar.togglePanel()
+        }
 
         if let id = Bundle.main.bundleIdentifier {
             activateObserver = DistributedNotificationCenter.default().addObserver(
@@ -47,6 +53,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         statusBar.showPanel()
         return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        hotKey?.tearDown()
+        mediaKeys?.tearDown()
+        statusBar?.tearDown()
     }
 
     /// Standard App + Edit menu so Command-Q, Command-, and text field Copy/Paste/Undo work inside
@@ -87,15 +99,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 /// Native `NSStatusItem` + `NSPopover` controller:
 /// - Left-click toggles the SwiftUI panel;
-/// - Right-click (or Control-click) opens a fast native context menu;
-/// - `showPanel()` opens the popover on CLI/Spotlight/Finder reopen, or falls back to a floating
-///   panel near the top-right corner if the status bar item is occluded (notch overflow or bar manager).
+/// - Right-click (or Control-click) opens a fast native context menu (including Server switcher);
+/// - Two-finger scroll / mouse wheel over the menu bar icon adjusts volume when enabled in Settings;
+/// - `showPanel()` opens the popover on CLI/Spotlight/Finder/hotkey activation, or falls back to a
+///   floating panel near the top-right corner if the status bar item is occluded.
 @MainActor
 final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     private let model: AppModel
     private let statusItem: NSStatusItem
     private let popover = NSPopover()
     private var fallbackPanel: NSPanel?
+    private var scrollMonitor: Any?
+    private var scrollAccumulator: CGFloat = 0
     private var cancellables = Set<AnyCancellable>()
 
     init(model: AppModel) {
@@ -123,8 +138,67 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         popover.animates = true
         popover.delegate = self
 
+        installScrollMonitor()
         bindModel()
         updateButton()
+    }
+
+    func tearDown() {
+        if let monitor = scrollMonitor {
+            NSEvent.removeMonitor(monitor)
+            scrollMonitor = nil
+        }
+    }
+
+    private func installScrollMonitor() {
+        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            guard let self else { return event }
+            return self.handleScroll(event)
+        }
+    }
+
+    private func handleScroll(_ event: NSEvent) -> NSEvent? {
+        guard model.scrollVolumeEnabled,
+              model.status.volume != nil,
+              let button = statusItem.button,
+              let btnWin = button.window,
+              event.window === btnWin else {
+            return event
+        }
+        if event.phase == .began {
+            scrollAccumulator = 0
+        }
+        // Ignore inertial coasting after fingers leave the trackpad so shared-room speakers
+        // never run away in volume.
+        guard event.momentumPhase.isEmpty else { return nil }
+
+        // Un-invert macOS Natural Scrolling so pushing fingers up always turns volume up.
+        let rawDY = event.scrollingDeltaY
+        let dy = event.isDirectionInvertedFromDevice ? -rawDY : rawDY
+        guard dy != 0 else { return nil }
+
+        let steps: Int
+        if event.hasPreciseScrollingDeltas {
+            // Smooth trackpad scrolling: ~6 pt of finger motion per 1% volume step.
+            scrollAccumulator += dy
+            let stepSize: CGFloat = 6.0
+            steps = Int((scrollAccumulator / stepSize).rounded(.towardZero))
+            if steps != 0 {
+                scrollAccumulator -= CGFloat(steps) * stepSize
+            }
+        } else {
+            // Discrete notched mouse wheel.
+            steps = dy > 0 ? max(1, Int(dy.rounded())) : min(-1, Int(dy.rounded()))
+        }
+
+        if steps != 0 {
+            model.nudgeVolume(steps)
+            updateButton()
+        }
+        if event.phase == .ended || event.phase == .cancelled {
+            scrollAccumulator = 0
+        }
+        return nil
     }
 
     private func bindModel() {
@@ -133,6 +207,14 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             .sink { [weak self] _ in self?.updateButton() }
             .store(in: &cancellables)
         model.$stations
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.updateButton() }
+            .store(in: &cancellables)
+        model.$config
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.updateButton() }
+            .store(in: &cancellables)
+        model.vol.$value
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.updateButton() }
             .store(in: &cancellables)
@@ -202,7 +284,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     }
 
     /// Safety net when macOS or a menu bar manager hides the status bar icon offscreen: opening
-    /// `mpd-bar` from Terminal, Spotlight, or Raycast still surfaces the full player/settings UI.
+    /// `mpd-bar` from Terminal, Spotlight, Raycast, or global hotkey still surfaces the UI.
     private func showFallbackPanel() {
         if popover.isShown { popover.performClose(nil) }
         let panel: NSPanel
@@ -279,6 +361,22 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         }
 
         menu.addItem(.separator())
+
+        if model.hasMultipleProfiles {
+            let serversMenu = NSMenu()
+            let active = model.activeProfileName
+            for (idx, p) in model.profiles.enumerated() {
+                let item = NSMenuItem(title: p.name, action: #selector(ctxSwitchProfile(_:)), keyEquivalent: "")
+                item.target = self
+                item.tag = idx
+                item.state = (p.name.caseInsensitiveCompare(active) == .orderedSame) ? .on : .off
+                serversMenu.addItem(item)
+            }
+            let serversRoot = NSMenuItem(title: "Server (\(active))", action: nil, keyEquivalent: "")
+            serversRoot.submenu = serversMenu
+            menu.addItem(serversRoot)
+            menu.addItem(.separator())
+        }
 
         if model.config != nil {
             let playTitle = model.isPlaying ? "Pause" : "Play"
@@ -359,6 +457,11 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         guard model.stations.indices.contains(sender.tag) else { return }
         let station = model.stations[sender.tag]
         Task { await model.play(station) }
+    }
+    @objc private func ctxSwitchProfile(_ sender: NSMenuItem) {
+        let list = model.profiles
+        guard list.indices.contains(sender.tag) else { return }
+        model.switchProfile(to: list[sender.tag].name)
     }
 }
 

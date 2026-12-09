@@ -157,6 +157,10 @@ struct PlayerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if m.hasMultipleProfiles {
+                profileBar
+            }
+
             // Now playing
             HStack(spacing: 10) {
                 ZStack {
@@ -310,7 +314,7 @@ struct PlayerView: View {
             Divider()
 
             HStack(spacing: 12) {
-                Text(m.config?.playlist ?? "").font(.system(size: 10)).foregroundStyle(.tertiary).lineLimit(1)
+                Text(m.activePlaylistName).font(.system(size: 10)).foregroundStyle(.tertiary).lineLimit(1)
                 Spacer()
                 Button { Task { await m.reloadStations() } } label: { Image(systemName: "arrow.clockwise") }
                     .keyboardShortcut("r", modifiers: .command)
@@ -327,6 +331,34 @@ struct PlayerView: View {
             .buttonStyle(.plain)
             .font(.system(size: 12))
             .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var profileBar: some View {
+        let names = m.profiles.map(\.name)
+        let binding = Binding<String>(
+            get: { m.activeProfileName },
+            set: { m.switchProfile(to: $0) }
+        )
+        if names.count <= 3 {
+            Picker("Server", selection: binding) {
+                ForEach(names, id: \.self) { Text($0).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+        } else {
+            HStack(spacing: 6) {
+                Image(systemName: "server.rack")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                Picker("Server", selection: binding) {
+                    ForEach(names, id: \.self) { Text($0).tag($0) }
+                }
+                .labelsHidden()
+                .controlSize(.small)
+            }
         }
     }
 

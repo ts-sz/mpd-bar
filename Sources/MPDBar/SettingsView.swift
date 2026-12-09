@@ -41,6 +41,7 @@ private struct Editor: View {
             fileSection
             connectionSection
             playlistSection
+            controlsSection
 
             if let msg = m.testMessage { message(msg, ok: m.testOK) }
             if let err = m.saveError { message(err, ok: false) }
@@ -136,7 +137,51 @@ private struct Editor: View {
     @ViewBuilder
     private var connectionSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            label("CONNECTION")
+            HStack {
+                label(draft.usesMultiProfile ? "SERVERS" : "CONNECTION")
+                Spacer()
+                Button {
+                    m.addDraftProfile()
+                } label: {
+                    Label("Add server", systemImage: "plus")
+                        .font(.system(size: 10, weight: .medium))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+                .help("Add another server profile")
+            }
+
+            if draft.usesMultiProfile || draft.profiles.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(Array(draft.profiles.enumerated()), id: \.element.id) { idx, item in
+                            let selected = idx == draft.selectedIndex
+                            Button {
+                                m.selectDraftProfile(idx)
+                            } label: {
+                                Text(item.name.isEmpty ? "Server \(idx + 1)" : item.name)
+                                    .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(
+                                        Capsule().fill(selected ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.06))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                HStack(alignment: .bottom, spacing: 8) {
+                    field("Profile Name") { TextField("Office", text: $draft.profileName) }
+                    if draft.profiles.count > 1 {
+                        Button("Remove") { m.removeDraftProfile() }
+                            .controlSize(.small)
+                            .help("Remove this server profile")
+                    }
+                }
+            }
+
             Picker("", selection: $draft.mode) {
                 ForEach(ConnectionMode.allCases) { Text($0.label).tag($0) }
             }
@@ -175,6 +220,41 @@ private struct Editor: View {
                 browser(b)
             }
         }
+    }
+
+    private var controlsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            label("CONTROLS")
+            Toggle("Scroll menu bar icon for volume", isOn: $draft.scrollVolume)
+                .controlSize(.small)
+                .font(.system(size: 11))
+            Toggle("Media keys (F7 / F8 / F9)", isOn: $draft.mediaKeys)
+                .controlSize(.small)
+                .font(.system(size: 11))
+            HStack {
+                Text("Global shortcut")
+                    .font(.system(size: 11))
+                Spacer()
+                Picker("", selection: $draft.hotkey) {
+                    ForEach(hotkeyChoices, id: \.value) { opt in
+                        Text(opt.label).tag(opt.value)
+                    }
+                }
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(width: 110)
+            }
+        }
+    }
+
+    private var hotkeyChoices: [(label: String, value: String)] {
+        var list = HotKeyPreset.options
+        let current = draft.hotkey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !current.isEmpty && !list.contains(where: { $0.value == current }) {
+            let label = (try? HotKeySpec.parse(current).symbolDisplay) ?? current
+            list.append((label, current))
+        }
+        return list
     }
 
     @ViewBuilder

@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-09
+
+### Added
+- Real-time server push updates: MPD `idle` over TCP (with keepalive) and Mopidy WebSocket events (`/mopidy/ws`, including behind Cloudflare Access) update the menu bar badge, track title, and volume immediately when another client changes playback, falling back automatically to timed polling when push is unavailable.
+- Multi-server profiles in `~/.config/mpd-bar/config.json` (`profiles` + `active_profile`, fully backwards-compatible with single-server configs): switch rooms or servers in one click from the top of the panel, the right-click **Server** submenu, Settings (**+ Add server**), or `mpdbar-probe profiles` / `mpdbar-probe profile NAME`.
+- Instant config directory watcher (`DispatchSourceFileSystemObject`) so external edits to `config.json` or `mpdbar-probe use` apply in milliseconds without waiting for the next poll.
+- Opt-in **Scroll menu bar icon for volume** (`scroll_volume` in `config.json` / Settings): two-finger scroll or mouse wheel over the radio icon steps volume smoothly with request coalescing.
+- Opt-in **Media keys (`F7 / F8 / F9`)** and macOS Now Playing integration (`media_keys` in `config.json` / Settings), disabled by default so shared-room servers never hijack local media playback.
+- Opt-in **Global shortcut** (`hotkey`, e.g. `"opt+cmd+m"`, via `Carbon` `RegisterEventHotKey`, requiring no Accessibility permission) to toggle the MPD Bar panel from any app or fullscreen space.
+- `CODESIGN_IDENTITY` support in `scripts/bundle.sh` (hardened runtime + timestamp when signing with a Developer ID certificate for notarization).
+
 ## [0.6.0] - 2026-12-09
 
 ### Added
@@ -165,7 +176,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Homebrew formula building from source, with a `brew services` launch agent.
 - CI on macOS: build, MPD integration test, formula install from HEAD.
 
-[Unreleased]: https://github.com/ts-sz/mpd-bar/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/ts-sz/mpd-bar/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/ts-sz/mpd-bar/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/ts-sz/mpd-bar/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/ts-sz/mpd-bar/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/ts-sz/mpd-bar/compare/v0.4.0...v0.5.0

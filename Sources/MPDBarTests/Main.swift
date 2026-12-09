@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import MPDBarCore
 
@@ -63,9 +64,9 @@ private final class StubURLProtocol: URLProtocol {
 
 @main
 struct MPDBarTests {
-    private static func check(_ condition: @autoclosure () -> Bool, _ message: String,
-                              file: String = #fileID, line: Int = #line) {
-        if !condition() {
+    private static func check(_ condition: @autoclosure () throws -> Bool, _ message: String,
+                              file: String = #fileID, line: Int = #line) rethrows {
+        if !(try condition()) {
             fputs("FAIL [\(file):\(line)] \(message)\n", stderr)
             exit(1)
         }
@@ -96,11 +97,15 @@ struct MPDBarTests {
     static func main() async throws {
         try await testMopidyOutOfOrderBatchAndHeaders()
         try await testMopidyCloudflareRedirectMapsToAccessDenied()
+        testMopidyWebSocketEventFiltering()
         testMPDFramingAndLossyUTF8()
         testMPDQuotingPreventsCommandInjection()
+        try await testMPDIdlePushWakeup()
         try testConfigPermissionsAndMissingKeyDiagnostics()
+        try testMultiServerProfilesAndFlatBackwardsCompatibility()
+        try testHotKeyParsingAndValidation()
         testIconsProvideMultiScaleRepresentationsAndDistinctBitmaps()
-        print("OK (6 test suites passed)")
+        print("OK (10 test suites passed)")
     }
 
     @MainActor
@@ -110,7 +115,6 @@ struct MPDBarTests {
             let raw = bodyData(of: req)
             let calls = (try? JSONSerialization.jsonObject(with: raw) as? [[String: Any]]) ?? []
             check(calls.count == 5, "expected 5 batched JSON-RPC calls, got \(calls.count)")
-            // Reversed order verifies JSON-RPC `id` correlation rather than array index assumption.
             let reply: [[String: Any]] = [
                 ["jsonrpc": "2.0", "id": 5, "result": true],
                 ["jsonrpc": "2.0", "id": 4, "result": 42],
@@ -164,11 +168,23 @@ struct MPDBarTests {
         check(denied, "expected Cloudflare Access redirect to throw PlayerError.accessDenied")
     }
 
+    @MainActor
+    private static func testMopidyWebSocketEventFiltering() {
+        check(MopidyBackend.isRelevantWebSocketMessage("{\"event\":\"stream_title_changed\",\"title\":\"FIP\"}"),
+              "stream_title_changed must trigger wakeup")
+        check(MopidyBackend.isRelevantWebSocketMessage("{\"event\":\"volume_changed\",\"volume\":25}"),
+              "volume_changed must trigger wakeup")
+        check(!MopidyBackend.isRelevantWebSocketMessage("{\"event\":\"seeked\",\"time_position\":10}"),
+              "seeked must not trigger redundant status polls")
+        check(!MopidyBackend.isRelevantWebSocketMessage("not-json"),
+              "malformed frames must be ignored safely")
+    }
+
     private static func testMPDFramingAndLossyUTF8() {
         var partial = Data("file: http://radio.example/live\nTitle: Caf".utf8)
         check(!MPDConnection.isComplete(partial), "partial MPD frame must not report complete")
 
-        partial.append(contentsOf: [0xE9]) // invalid standalone Latin-1 byte in UTF-8 stream
+        partial.append(contentsOf: [0xE9])
         partial.append(Data(" Radio\nOK\n".utf8))
         check(MPDConnection.isComplete(partial), "terminated MPD frame must report complete")
 
@@ -180,6 +196,57 @@ struct MPDBarTests {
     private static func testMPDQuotingPreventsCommandInjection() {
         let escaped = MPDClient.quote("jazz\"\\playlist")
         check(escaped == "\"jazz\\\"\\\\playlist\"", "unexpected MPD quoting: \(escaped)")
+    }
+
+    private static func testMPDIdlePushWakeup() async throws {
+        // Ephemeral local TCP socket simulating an MPD server answering `idle`.
+        let listenFD = socket(AF_INET, SOCK_STREAM, 0)
+        check(listenFD >= 0, "cannot create loopback socket")
+        defer { close(listenFD) }
+
+        var yes: Int32 = 1
+        setsockopt(listenFD, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+
+        let bindRes = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(listenFD, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        check(bindRes == 0 && listen(listenFD, 2) == 0, "bind/listen failed")
+
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameRes = withUnsafeMutablePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(listenFD, $0, &len)
+            }
+        }
+        check(nameRes == 0, "getsockname failed")
+        let port = Int(UInt16(bigEndian: addr.sin_port))
+
+        DispatchQueue.global().async {
+            let clientFD = accept(listenFD, nil, nil)
+            guard clientFD >= 0 else { return }
+            defer { close(clientFD) }
+            let greeting = "OK MPD 0.23.5\n"
+            _ = greeting.withCString { send(clientFD, $0, strlen($0), 0) }
+            var buf = [UInt8](repeating: 0, count: 256)
+            let n = recv(clientFD, &buf, buf.count, 0)
+            if n > 0, String(decoding: buf[..<n], as: UTF8.self).contains("idle ") {
+                usleep(40_000)
+                let changed = "changed: mixer\nOK\n"
+                _ = changed.withCString { send(clientFD, $0, strlen($0), 0) }
+            }
+        }
+
+        let client = MPDClient(host: "127.0.0.1", port: port, password: nil)
+        let subsystems = try await client.waitForIdle(maxSeconds: 5)
+        check(subsystems == ["mixer"], "expected MPD idle push to report [\"mixer\"], got \(subsystems)")
     }
 
     private static func testConfigPermissionsAndMissingKeyDiagnostics() throws {
@@ -198,6 +265,11 @@ struct MPDBarTests {
         try ConfigFile.write(cfg, to: file)
         check(!cfg.summary.contains(secret), "AppConfig.summary must never expose secrets")
 
+        // Verify flat single-server JSON omits multi-profile and opt-in keys for clean backwards compatibility.
+        let rawText = try String(contentsOf: file, encoding: .utf8)
+        check(!rawText.contains("profiles"), "flat config must not write empty profiles key")
+        check(!rawText.contains("scroll_volume"), "disabled opt-in flags must stay omitted")
+
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
         let loaded = try ConfigFile.load(file)
         check(loaded == cfg, "round-trip AppConfig mismatch")
@@ -214,6 +286,73 @@ struct MPDBarTests {
         }
         check(diagnostic.contains("mopidy.cloudflare_access.client_secret"),
               "expected exact missing key path, got: \(diagnostic)")
+    }
+
+    private static func testMultiServerProfilesAndFlatBackwardsCompatibility() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mpdbar-profiles-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("config.json")
+
+        let office = AppConfig.Profile(
+            name: "Office",
+            backend: .mopidy,
+            playlist: "radios-office",
+            mopidy: .init(url: "https://music.example.com")
+        )
+        let home = AppConfig.Profile(
+            name: "Home",
+            backend: .mpd,
+            playlist: "radios-home",
+            mpd: .init(host: "music.local", port: 6600)
+        )
+        var cfg = AppConfig(activeProfile: "Office", profiles: [office, home],
+                            scrollVolume: true, mediaKeys: false, hotkey: "Cmd+Opt+M")
+        try ConfigFile.write(cfg, to: file)
+
+        var loaded = try ConfigFile.load(file)
+        check(loaded.hasMultipleProfiles, "expected multiple profiles")
+        try check(loaded.currentProfile().name == "Office", "expected Office active")
+        check(loaded.effectivePlaylist == "radios-office", "unexpected playlist")
+        check(loaded.scrollVolumeEnabled && !loaded.mediaKeysEnabled, "unexpected opt-in flags")
+        check(loaded.hotkey == "opt+cmd+m", "expected canonical hotkey")
+
+        try loaded.selectProfile("home")
+        try check(loaded.currentProfile().name == "Home", "case-insensitive profile switch failed")
+        try loaded.setActivePlaylist("jazz-night")
+        check(loaded.effectivePlaylist == "jazz-night", "setActivePlaylist must update active profile")
+        check(loaded.allProfiles[0].playlist == "radios-office", "non-active profile must stay untouched")
+
+        // Duplicate profile names must be rejected.
+        cfg.profiles = [office, AppConfig.Profile(name: "office", backend: .mpd, playlist: "r", mpd: .init(host: "music.local"))]
+        var dupRejected = false
+        do {
+            try cfg.validate()
+        } catch {
+            dupRejected = error.localizedDescription.contains("duplicate profile")
+        }
+        check(dupRejected, "duplicate profile names must be rejected")
+    }
+
+    private static func testHotKeyParsingAndValidation() throws {
+        let spec = try HotKeySpec.parse("Cmd + Opt + M")
+        check(spec.canonical == "opt+cmd+m", "expected canonical opt+cmd+m, got \(spec.canonical)")
+        check(spec.symbolDisplay == "⌥⌘M", "expected ⌥⌘M, got \(spec.symbolDisplay)")
+        check(spec.command && spec.option && !spec.control && !spec.shift, "modifier mismatch")
+        check(spec.keyCode == 46, "expected keyCode 46 for M")
+
+        let fnSpec = try HotKeySpec.parse("ctrl+shift+f8")
+        check(fnSpec.symbolDisplay == "⌃⇧F8" && fnSpec.keyCode == 100, "function key parsing failed")
+
+        for invalid in ["m", "shift+m", "cmd+unknownkey", "cmd+a+b"] {
+            var threw = false
+            do {
+                _ = try HotKeySpec.parse(invalid)
+            } catch {
+                threw = true
+            }
+            check(threw, "invalid hotkey '\(invalid)' must be rejected")
+        }
     }
 
     @MainActor

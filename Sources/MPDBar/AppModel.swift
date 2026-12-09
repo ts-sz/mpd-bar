@@ -58,7 +58,7 @@ final class AppModel: ObservableObject {
             } else {
                 isEditingVolume = false
             }
-            // Restart the loop so opening the panel does not wait out a 30 s sleep.
+            // Restart the loop so opening the panel refreshes right away.
             startPolling(refreshFirst: isVisible)
         }
     }
@@ -67,6 +67,7 @@ final class AppModel: ObservableObject {
     private var pollTask: Task<Void, Never>?
     private var wakeObserver: NSObjectProtocol?
     private var copyResetTask: Task<Void, Never>?
+    private var configDirSource: DispatchSourceFileSystemObject?
     /// Modification date of the config file when it was last read; nil when it did not exist.
     private var configStamp: Date?
     private var configLoaded = false
@@ -98,6 +99,7 @@ final class AppModel: ObservableObject {
         draft.load(from: config)
         showingSettings = config == nil
         observeSystemWake()
+        watchConfigDirectory()
         startPolling(refreshFirst: true)
     }
 
@@ -113,6 +115,39 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Watches `~/.config/mpd-bar/` so external edits (`vim`, `mpdbar-probe use`) reload at once
+    /// without waiting out an idle push heartbeat.
+    private func watchConfigDirectory() {
+        guard configDirSource == nil else { return }
+        let dirPath = configURL.deletingLastPathComponent().path
+        let fd = open(dirPath, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let src = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .rename, .delete],
+            queue: .main
+        )
+        src.setEventHandler { [weak self, weak src] in
+            guard let self else { return }
+            let flags = src?.data ?? []
+            if flags.contains(.delete) || flags.contains(.rename) {
+                self.configDirSource?.cancel()
+                self.configDirSource = nil
+                self.watchConfigDirectory()
+            }
+            let stamp = ConfigFile.modificationDate(self.configURL)
+            if stamp != self.configStamp {
+                self.loadConfig()
+                self.startPolling(refreshFirst: true)
+            }
+        }
+        src.setCancelHandler { [fd] in
+            close(fd)
+        }
+        src.resume()
+        configDirSource = src
+    }
+
     private func startPolling(refreshFirst: Bool) {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
@@ -120,9 +155,26 @@ final class AppModel: ObservableObject {
             while !Task.isCancelled {
                 if refreshNow { await self?.refresh() }
                 refreshNow = true
+                guard !Task.isCancelled else { break }
+
                 let visible = self?.isVisible ?? false
-                let seconds: UInt64 = visible ? 4 : 30
-                try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+                let fallbackSeconds: UInt64 = visible ? 4 : 30
+                let pushHeartbeatSeconds: UInt64 = visible ? 15 : 45
+
+                if let activeBackend = try? self?.currentBackend() {
+                    do {
+                        try await activeBackend.waitForChange(maxSeconds: pushHeartbeatSeconds)
+                        guard !Task.isCancelled else { break }
+                        // Coalesce rapid event bursts (e.g. Mopidy track end + start + stream title).
+                        try? await Task.sleep(nanoseconds: 80_000_000)
+                        continue
+                    } catch where Task.isCancelled {
+                        break
+                    } catch {
+                        // Push stream unsupported or interrupted: fall back cleanly to timed sleep.
+                    }
+                }
+                try? await Task.sleep(nanoseconds: fallbackSeconds * 1_000_000_000)
             }
         }
     }
@@ -179,11 +231,30 @@ final class AppModel: ObservableObject {
         NSApplication.shared.terminate(nil)
     }
 
-    // MARK: Derived state
+    // MARK: Derived state & Profiles
 
     var isPlaying: Bool { status.state == .playing }
     var isMuted: Bool { status.muted == true }
     var iconBadge: MenuBarIcon.Badge { MenuBarIcon.badge(state: status.state, muted: isMuted) }
+    var scrollVolumeEnabled: Bool { config?.scrollVolumeEnabled == true }
+
+    var profiles: [AppConfig.Profile] { config?.allProfiles ?? [] }
+    var hasMultipleProfiles: Bool { config?.hasMultipleProfiles == true }
+    var activeProfileName: String { (try? config?.currentProfile().name) ?? "Default" }
+    var activePlaylistName: String { config?.effectivePlaylist ?? "" }
+
+    func switchProfile(to name: String) {
+        guard var cfg = config else { return }
+        do {
+            try cfg.selectProfile(name)
+            try cfg.validate(requirePlaylist: true)
+            try ConfigFile.write(cfg, to: configURL)
+            loadConfig(force: true)
+            startPolling(refreshFirst: true)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
 
     var currentStation: Station? { stations.first { $0.uri == status.currentURI } }
 
@@ -204,10 +275,12 @@ final class AppModel: ObservableObject {
     }
 
     var menuBarTooltip: String {
+        let prefix = hasMultipleProfiles ? "MPD Bar [\(activeProfileName)]" : "MPD Bar"
+        let volSuffix = status.volume != nil ? " · Vol \(Int(volume.rounded()))%" : ""
         if headline == "Nothing playing" {
-            return "MPD Bar — \(subtitle)"
+            return "\(prefix) — \(subtitle)\(volSuffix)"
         }
-        return "MPD Bar — \(headline) (\(subtitle))"
+        return "\(prefix) — \(headline) (\(subtitle))\(volSuffix)"
     }
 
     var copyableNowPlaying: String? {
@@ -266,6 +339,7 @@ final class AppModel: ObservableObject {
             configError = nil
             resetBackend()
             config = loaded
+            watchConfigDirectory()
         } catch {
             configError = error.localizedDescription
             if force || config == nil {
@@ -316,7 +390,7 @@ final class AppModel: ObservableObject {
 
     func reloadConfig() async {
         loadConfig(force: true)
-        await refresh()
+        startPolling(refreshFirst: true)
     }
 
     // MARK: Settings editor
@@ -329,6 +403,25 @@ final class AppModel: ObservableObject {
         installMessage = nil
         cancelTest()
         showingSettings = true
+    }
+
+    func selectDraftProfile(_ index: Int) {
+        guard draft.profiles.indices.contains(index), draft.selectedIndex != index else { return }
+        browse = nil
+        cancelTest()
+        draft.selectedIndex = index
+    }
+
+    func addDraftProfile() {
+        browse = nil
+        cancelTest()
+        draft.addProfile()
+    }
+
+    func removeDraftProfile() {
+        browse = nil
+        cancelTest()
+        draft.removeSelectedProfile()
     }
 
     func closeEditor() {
@@ -354,13 +447,13 @@ final class AppModel: ObservableObject {
             browse = nil
             loadConfig(force: true)
             showingSettings = false
-            Task { await refresh() }
+            startPolling(refreshFirst: true)
         } catch {
             saveError = error.localizedDescription
         }
     }
 
-    /// Tests the panel's draft as typed, without saving it.
+    /// Tests the currently selected profile in the panel's draft, without saving it.
     func testDraft() {
         testToken += 1
         let mine = testToken
@@ -370,7 +463,7 @@ final class AppModel: ObservableObject {
             let ok: Bool
             let message: String
             do {
-                let b = try draft.makeConfig().makeBackend()
+                let b = try draft.makeSelectedProfileConfig().makeBackend()
                 let st = try await b.status()
                 let list = try await b.stations()
                 ok = true
@@ -399,7 +492,7 @@ final class AppModel: ObservableObject {
             var items: [PlaylistRef] = []
             var failure: String?
             do {
-                let cfg = try draft.makeConfig(requirePlaylist: false)
+                let cfg = try draft.makeSelectedProfileConfig(requirePlaylist: false)
                 items = try await cfg.makeBackend(requirePlaylist: false).playlists()
             } catch {
                 failure = error.localizedDescription
@@ -433,7 +526,7 @@ final class AppModel: ObservableObject {
             var count: Int?
             var failure: String?
             do {
-                let cfg = try draft.makeConfig(requirePlaylist: false)
+                let cfg = try draft.makeSelectedProfileConfig(requirePlaylist: false)
                 count = try await cfg.makeBackend(requirePlaylist: false).stations().count
             } catch {
                 failure = error.localizedDescription
@@ -521,7 +614,7 @@ final class AppModel: ObservableObject {
 
     func reloadStations() async {
         resetBackend()
-        await refresh()
+        startPolling(refreshFirst: true)
     }
 
     private func run(_ body: @escaping @MainActor @Sendable (PlayerBackend) async throws -> Void) async {
@@ -621,8 +714,8 @@ final class AppModel: ObservableObject {
 
     private func holdVolume() { volumeHoldUntil = Date().addingTimeInterval(1.5) }
 
-    /// -/+ buttons: the number moves at once, the server gets one call once the clicks
-    /// (or a held button) pause for 250 ms, instead of one request per step.
+    /// -/+ buttons and icon scroll: the number moves at once, the server gets one call once input
+    /// pauses for 250 ms, instead of one request per step.
     func nudgeVolume(_ delta: Int) {
         guard status.volume != nil else { return }
         let target = max(0, min(100, Int(volume.rounded()) + delta))

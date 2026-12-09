@@ -5,10 +5,18 @@ import Foundation
 @MainActor
 public final class MopidyBackend: PlayerBackend {
     private let endpoint: URL
+    private let wsEndpoint: URL?
     private let headers: [String: String]
+    private let wsHeaders: [String: String]
     private let playlist: String
     private let urlSession: URLSession
     private var playlistURI: String?
+    nonisolated(unsafe) private var wsTask: URLSessionWebSocketTask?
+    nonisolated(unsafe) private var wsReader: Task<Void, Never>?
+    private var wsWaiter: (id: Int, cont: CheckedContinuation<Void, Error>)?
+    private var wsWaiterSeq = 0
+    private var wsHasQueuedEvent = false
+    private var wsDisabledUntil = Date.distantPast
 
     public init(baseURL: String, playlist: String, cfClientID: String?, cfClientSecret: String?,
                 session: URLSession? = nil) throws {
@@ -20,14 +28,32 @@ public final class MopidyBackend: PlayerBackend {
             throw PlayerError.invalidURL(baseURL)
         }
         endpoint = url
+
+        var wsComps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        wsComps?.scheme = (scheme == "https") ? "wss" : "ws"
+        if var path = wsComps?.path, path.hasSuffix("/mopidy/rpc") {
+            path.removeLast("/mopidy/rpc".count)
+            wsComps?.path = path + "/mopidy/ws"
+        }
+        wsEndpoint = wsComps?.url
+
         var h = ["Content-Type": "application/json", "User-Agent": "mpd-bar/\(Version.string)"]
+        var wsh = ["User-Agent": "mpd-bar/\(Version.string)"]
         if let id = cfClientID, let secret = cfClientSecret {
             h["CF-Access-Client-Id"] = id
             h["CF-Access-Client-Secret"] = secret
+            wsh["CF-Access-Client-Id"] = id
+            wsh["CF-Access-Client-Secret"] = secret
         }
         headers = h
+        wsHeaders = wsh
         self.playlist = playlist
         self.urlSession = session ?? Self.defaultSession
+    }
+
+    deinit {
+        wsReader?.cancel()
+        wsTask?.cancel(with: .goingAway, reason: nil)
     }
 
     /// Own session: no cache, no waiting for connectivity, and a hard cap per request, so a
@@ -161,5 +187,157 @@ public final class MopidyBackend: PlayerBackend {
 
     public func setMute(_ muted: Bool) async throws {
         _ = try await call("core.mixer.set_mute", ["mute": muted])
+    }
+
+    // MARK: Real-time WebSocket events (/mopidy/ws)
+
+    private static let relevantEvents: Set<String> = [
+        "playback_state_changed",
+        "track_playback_started",
+        "track_playback_paused",
+        "track_playback_resumed",
+        "track_playback_ended",
+        "stream_title_changed",
+        "volume_changed",
+        "mute_changed",
+        "playlist_changed",
+        "playlists_loaded",
+        "tracklist_changed",
+    ]
+
+    package static func isRelevantWebSocketMessage(_ text: String) -> Bool {
+        guard let data = text.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let event = obj["event"] as? String else {
+            return false
+        }
+        return relevantEvents.contains(event)
+    }
+
+    private func ensureWebSocket() throws -> URLSessionWebSocketTask {
+        if let existing = wsTask, existing.state == .running, wsReader != nil {
+            return existing
+        }
+        closeWebSocket()
+        guard Date() >= wsDisabledUntil else {
+            throw PlayerError.unreachable("WebSocket temporarily disabled")
+        }
+        guard let wsURL = wsEndpoint else {
+            throw PlayerError.invalidURL(endpoint.absoluteString)
+        }
+        var req = URLRequest(url: wsURL, timeoutInterval: 10)
+        for (k, v) in wsHeaders { req.setValue(v, forHTTPHeaderField: k) }
+        let task = urlSession.webSocketTask(with: req)
+        task.resume()
+        wsTask = task
+
+        wsReader = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do {
+                    let msg = try await task.receive()
+                    guard let self, self.wsTask === task else { return }
+                    let text: String?
+                    switch msg {
+                    case .string(let s): text = s
+                    case .data(let d): text = String(decoding: d, as: UTF8.self)
+                    @unknown default: text = nil
+                    }
+                    if let text, Self.isRelevantWebSocketMessage(text) {
+                        if let waiter = self.wsWaiter {
+                            self.wsWaiter = nil
+                            waiter.cont.resume()
+                        } else {
+                            self.wsHasQueuedEvent = true
+                        }
+                    }
+                } catch {
+                    guard let self, self.wsTask === task else { return }
+                    self.closeWebSocket(backoffSeconds: 60,
+                                        failWaiterWith: PlayerError.unreachable(error.localizedDescription))
+                    return
+                }
+            }
+        }
+        return task
+    }
+
+    private func closeWebSocket(backoffSeconds: TimeInterval = 0, failWaiterWith err: Error? = nil) {
+        wsReader?.cancel()
+        wsReader = nil
+        wsTask?.cancel(with: .goingAway, reason: nil)
+        wsTask = nil
+        wsHasQueuedEvent = false
+        if backoffSeconds > 0 {
+            wsDisabledUntil = Date().addingTimeInterval(backoffSeconds)
+        }
+        if let waiter = wsWaiter {
+            wsWaiter = nil
+            waiter.cont.resume(throwing: err ?? CancellationError())
+        }
+    }
+
+    private static func sendPing(_ task: URLSessionWebSocketTask) async throws {
+        let once = OnceFlag()
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            task.sendPing { err in
+                guard once.claim() else { return }
+                if let err {
+                    cont.resume(throwing: err)
+                } else {
+                    cont.resume()
+                }
+            }
+        }
+    }
+
+    /// Listens on `/mopidy/ws` for a playback/mixer/playlist event up to `maxSeconds` without
+    /// tearing down the persistent WebSocket on heartbeat timeouts. Falls back to HTTP polling
+    /// automatically if a proxy blocks WebSocket upgrades.
+    public func waitForChange(maxSeconds: UInt64) async throws {
+        let task = try ensureWebSocket()
+        if wsHasQueuedEvent {
+            wsHasQueuedEvent = false
+            return
+        }
+
+        wsWaiterSeq += 1
+        let myID = wsWaiterSeq
+        let timedOut = OnceFlag()
+        let timer = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: maxSeconds * 1_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            if let waiter = self.wsWaiter, waiter.id == myID, timedOut.claim() {
+                self.wsWaiter = nil
+                waiter.cont.resume()
+            }
+        }
+        defer { timer.cancel() }
+
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                if let previous = self.wsWaiter {
+                    self.wsWaiter = nil
+                    previous.cont.resume()
+                }
+                self.wsWaiter = (id: myID, cont: cont)
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self, let waiter = self.wsWaiter, waiter.id == myID else { return }
+                self.wsWaiter = nil
+                waiter.cont.resume(throwing: CancellationError())
+            }
+        }
+
+        // If the heartbeat timer woke us (no WS frame arrived during maxSeconds), verify socket liveness.
+        if !timedOut.claim() {
+            do {
+                try await withDeadline(seconds: 5) { try await Self.sendPing(task) }
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                closeWebSocket(backoffSeconds: 30)
+                throw PlayerError.unreachable(error.localizedDescription)
+            }
+        }
     }
 }

@@ -126,6 +126,10 @@ MPD:
 | `mopidy.cloudflare_access` | optional, service token `client_id` and `client_secret` |
 | `mpd.host`, `mpd.port` | MPD address, port defaults to 6600 |
 | `mpd.password` | optional, empty for none |
+| `profiles`, `active_profile` | optional array of named server objects (`name`, `backend`, `playlist`, `mopidy`/`mpd`) for 1-click room switching |
+| `scroll_volume` | optional boolean (`true` enables scrolling on the menu bar icon to adjust volume) |
+| `media_keys` | optional boolean (`true` binds macOS Now Playing / `F7`–`F9` media keys) |
+| `hotkey` | optional global panel shortcut, e.g. `"opt+cmd+m"` or `"ctrl+opt+m"` |
 
 Both `mopidy` and `mpd` sections may be present; `backend` picks one. A file that does not
 parse or misses a key shows the exact key in the panel and in `mpdbar-probe`.

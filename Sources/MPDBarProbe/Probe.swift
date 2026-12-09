@@ -6,18 +6,22 @@ import MPDBarCore
 ///   mpdbar-probe init                 writes a template config file
 ///   mpdbar-probe playlists            lists the server's stored playlists
 ///   mpdbar-probe use NAME             checks NAME on the server and writes it to the config file
+///   mpdbar-probe profiles             lists configured server profiles
+///   mpdbar-probe profile NAME         switches active_profile in the config file and checks it
 ///   mpdbar-probe --mopidy URL ... / --mpd HOST[:PORT] ...   without a config file
 /// Read-only by default. --write plays the first station, sets the volume, then stops.
 @main
 struct Probe {
     static let usage = """
     mpdbar-probe \(Version.string)
-    usage: mpdbar-probe [--config PATH] [--write]       test the server in the config file
-           mpdbar-probe init [--config PATH]            write a template config file
-           mpdbar-probe playlists [WORD] [--config PATH] list the server's playlists, WORD filters
-           mpdbar-probe use NAME [--config PATH]        pick a playlist, saved in the config file
-           mpdbar-probe render-icons DIR                write the menu bar and app icons as PNG
-           mpdbar-probe render-iconset DIR.iconset      write the macOS AppIcon.iconset PNGs
+    usage: mpdbar-probe [--config PATH] [--profile NAME] [--write]  test the server in the config file
+           mpdbar-probe init [--config PATH]                        write a template config file
+           mpdbar-probe playlists [WORD] [--config PATH]            list the server's playlists, WORD filters
+           mpdbar-probe use NAME [--config PATH]                    pick a playlist, saved in the config file
+           mpdbar-probe profiles [--config PATH]                    list configured server profiles
+           mpdbar-probe profile NAME [--config PATH]                select active server profile and check it
+           mpdbar-probe render-icons DIR                            write the menu bar and app icons as PNG
+           mpdbar-probe render-iconset DIR.iconset                  write the macOS AppIcon.iconset PNGs
            mpdbar-probe (--mopidy URL | --mpd HOST[:PORT]) (--playlist NAME [--write] | playlists)
     config: \(ConfigFile.display(ConfigFile.defaultURL)) (override with --config or MPDBAR_CONFIG)
     env:    CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET, MPD_PASSWORD (with --mopidy / --mpd)
@@ -40,7 +44,7 @@ struct Probe {
             exit(0)
         }
         // Positional words: everything that is neither a flag nor a flag's value.
-        let valued: Set<String> = ["--config", "--mopidy", "--mpd", "--playlist"]
+        let valued: Set<String> = ["--config", "--mopidy", "--mpd", "--playlist", "--profile"]
         var words: [String] = []
         var i = 1
         while i < args.count {
@@ -49,7 +53,10 @@ struct Probe {
             i += 1
         }
         let command = words.first ?? "check"
-        guard ["check", "init", "playlists", "use", "render-icons", "render-iconset"].contains(command) else {
+        let validCommands: Set<String> = [
+            "check", "init", "playlists", "use", "profiles", "profile", "render-icons", "render-iconset"
+        ]
+        guard validCommands.contains(command) else {
             print("unknown command \"\(command)\"\n")
             print(usage)
             exit(2)
@@ -104,6 +111,37 @@ struct Probe {
             exit(0)
         }
 
+        if command == "profiles" {
+            do {
+                let loaded = try ConfigFile.load(configURL, requirePlaylist: false)
+                let active = try loaded.currentProfile().name
+                for p in loaded.allProfiles {
+                    let mark = p.name.caseInsensitiveCompare(active) == .orderedSame ? "*" : " "
+                    print("\(mark) \(p.name)  (\(p.summary))")
+                }
+                exit(0)
+            } catch {
+                fail(error.localizedDescription)
+            }
+        }
+
+        if command == "profile" {
+            guard words.count > 1 else { print(usage); exit(2) }
+            let wanted = words.dropFirst().joined(separator: " ")
+            do {
+                var loaded = try ConfigFile.load(configURL, requirePlaylist: false)
+                try loaded.selectProfile(wanted)
+                try loaded.validate(requirePlaylist: true)
+                let backend = try loaded.makeBackend()
+                try ConfigFile.write(loaded, to: configURL)
+                print("config: \(shown)")
+                print("server: \(loaded.summary)")
+                await check(backend, write: false)
+            } catch {
+                fail(error.localizedDescription)
+            }
+        }
+
         let needsPlaylist = command == "check"
         var config: AppConfig?
         let backend: PlayerBackend
@@ -121,9 +159,13 @@ struct Probe {
                                             cfClientID: env["CF_ACCESS_CLIENT_ID"],
                                             cfClientSecret: env["CF_ACCESS_CLIENT_SECRET"])
             } else {
-                let loaded: AppConfig
+                var loaded: AppConfig
                 do {
-                    loaded = try ConfigFile.load(configURL, requirePlaylist: needsPlaylist)
+                    loaded = try ConfigFile.load(configURL, requirePlaylist: false)
+                    if let overrideProfile = value("--profile") {
+                        try loaded.selectProfile(overrideProfile)
+                    }
+                    try loaded.validate(requirePlaylist: needsPlaylist)
                 } catch ConfigError.missing(let path) {
                     print("No config file at \(path). Create one with: mpdbar-probe init\n")
                     print(usage)
@@ -184,10 +226,11 @@ struct Probe {
             }
             // Two playlists with the same name (Mopidy, several sources): keep the unambiguous URI.
             let duplicate = all.filter { $0.name.caseInsensitiveCompare(match.name) == .orderedSame }.count > 1
-            config.playlist = duplicate ? match.uri : match.name
+            let chosen = duplicate ? match.uri : match.name
+            try config.setActivePlaylist(chosen)
             let stations = try await config.makeBackend().stations()
             try ConfigFile.write(config, to: url)
-            print("ok   playlist \"\(config.playlist)\", \(stations.count) stations, saved to \(ConfigFile.display(url))")
+            print("ok   playlist \"\(chosen)\", \(stations.count) stations, saved to \(ConfigFile.display(url))")
             exit(0)
         } catch {
             fail(error.localizedDescription)
