@@ -1,8 +1,8 @@
 class MpdBar < Formula
   desc "Menu bar remote for MPD and Mopidy web radio playlists"
   homepage "https://github.com/ts-sz/mpd-bar"
-  url "https://github.com/ts-sz/mpd-bar/archive/refs/tags/v0.6.0.tar.gz"
-  sha256 "8856217cce20cbbfc2805731c0d2e356084ee335d377a8088f23d512a0f69f94"
+  url "https://github.com/ts-sz/mpd-bar/archive/refs/tags/v0.7.0.tar.gz"
+  sha256 "6c856fa84ee083312a337845b0adfdfcb025a9874a1e0a88e26be9ee215dba2e"
   license "MIT"
   head "https://github.com/ts-sz/mpd-bar.git", branch: "main"
 
