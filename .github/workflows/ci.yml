@@ -28,7 +28,7 @@ jobs:
 
       - name: Protocol and core tests
         run: |
-          swift build -c release --target MPDBarTests -Xswiftc -warnings-as-errors
+          swift build -c release -Xswiftc -warnings-as-errors
           "$(swift build -c release --show-bin-path)/MPDBarTests"
 
       - name: Build app and probe
