@@ -12,5 +12,6 @@ let package = Package(
         .target(name: "MPDBarCore"),
         .executableTarget(name: "MPDBar", dependencies: ["MPDBarCore"]),
         .executableTarget(name: "MPDBarProbe", dependencies: ["MPDBarCore"]),
+        .executableTarget(name: "MPDBarTests", dependencies: ["MPDBarCore"]),
     ]
 )

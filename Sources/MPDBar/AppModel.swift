@@ -1,3 +1,4 @@
+import AppKit
 import MPDBarCore
 import ServiceManagement
 import SwiftUI
@@ -21,6 +22,9 @@ final class AppModel: ObservableObject {
     @Published var error: String?
     @Published var busy = false
     @Published var showingSettings = false
+    @Published var showingFilter = false
+    @Published var stationFilter = ""
+    @Published private(set) var copiedNowPlaying = false
     @Published var testMessage: String?
     @Published var testOK = false
     @Published var testing = false
@@ -29,6 +33,8 @@ final class AppModel: ObservableObject {
     /// State of the macOS login item, read from the system, never stored by the app.
     @Published private(set) var openAtLogin = false
     @Published private(set) var loginItemMessage: String?
+    @Published private(set) var isInApplicationsFolder = true
+    @Published private(set) var installMessage: String?
 
     let vol = VolumeState()
     var volume: Double {
@@ -47,7 +53,11 @@ final class AppModel: ObservableObject {
     var isVisible = false {
         didSet {
             guard isVisible != oldValue else { return }
-            if !isVisible { isEditingVolume = false }
+            if isVisible {
+                refreshEnvironmentState()
+            } else {
+                isEditingVolume = false
+            }
             // Restart the loop so opening the panel does not wait out a 30 s sleep.
             startPolling(refreshFirst: isVisible)
         }
@@ -55,6 +65,8 @@ final class AppModel: ObservableObject {
 
     private var backend: PlayerBackend?
     private var pollTask: Task<Void, Never>?
+    private var wakeObserver: NSObjectProtocol?
+    private var copyResetTask: Task<Void, Never>?
     /// Modification date of the config file when it was last read; nil when it did not exist.
     private var configStamp: Date?
     private var configLoaded = false
@@ -80,12 +92,25 @@ final class AppModel: ObservableObject {
     private var countToken = 0
 
     init() {
-        Self.exitIfAlreadyRunning()
+        AppInstance.handoffOrTakeOver()
         loadConfig(force: true)
-        refreshLoginItem()
+        refreshEnvironmentState()
         draft.load(from: config)
         showingSettings = config == nil
+        observeSystemWake()
         startPolling(refreshFirst: true)
+    }
+
+    private func observeSystemWake() {
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.startPolling(refreshFirst: true)
+            }
+        }
     }
 
     private func startPolling(refreshFirst: Bool) {
@@ -102,29 +127,30 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// A second copy (login item plus a manual launch, or an old brew service) would put a
-    /// second icon in the menu bar: the newcomer leaves at once.
-    private static func exitIfAlreadyRunning() {
-        guard let id = Bundle.main.bundleIdentifier else { return }
-        let me = ProcessInfo.processInfo.processIdentifier
-        if NSRunningApplication.runningApplications(withBundleIdentifier: id)
-            .contains(where: { $0.processIdentifier != me }) {
-            exit(0)
-        }
-    }
+    // MARK: Environment & Open at login
 
-    // MARK: Open at login
+    func refreshEnvironmentState() {
+        isInApplicationsFolder = AppLocation.isInApplicationsFolder()
+        refreshLoginItem()
+    }
 
     func refreshLoginItem() {
         let status = SMAppService.mainApp.status
         openAtLogin = status == .enabled
         if status == .requiresApproval {
             loginItemMessage = "Allow MPD Bar in System Settings > General > Login Items."
+        } else if loginItemMessage == "Allow MPD Bar in System Settings > General > Login Items." {
+            loginItemMessage = nil
         }
     }
 
     func setOpenAtLogin(_ on: Bool) {
         loginItemMessage = nil
+        if on && !AppLocation.isInApplicationsFolder() {
+            loginItemMessage = "Move MPD Bar to Applications first so macOS can keep the login item."
+            openAtLogin = false
+            return
+        }
         do {
             if on {
                 try SMAppService.mainApp.register()
@@ -137,6 +163,15 @@ final class AppModel: ObservableObject {
         refreshLoginItem()
         if SMAppService.mainApp.status == .requiresApproval {
             SMAppService.openSystemSettingsLoginItems()
+        }
+    }
+
+    func installInApplications() {
+        installMessage = nil
+        do {
+            try AppLocation.installToApplicationsAndRelaunch()
+        } catch {
+            installMessage = "Install failed: \(error.localizedDescription)"
         }
     }
 
@@ -166,6 +201,55 @@ final class AppModel: ObservableObject {
         case .paused: return "Paused"
         case .stopped: return "Stopped"
         }
+    }
+
+    var menuBarTooltip: String {
+        if headline == "Nothing playing" {
+            return "MPD Bar — \(subtitle)"
+        }
+        return "MPD Bar — \(headline) (\(subtitle))"
+    }
+
+    var copyableNowPlaying: String? {
+        if let t = status.streamTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+            return headline == "Nothing playing" || t == headline ? t : "\(headline) — \(t)"
+        }
+        if headline != "Nothing playing" {
+            return headline
+        }
+        return nil
+    }
+
+    func copyNowPlaying() {
+        guard let text = copyableNowPlaying else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        copiedNowPlaying = true
+        copyResetTask?.cancel()
+        copyResetTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_400_000_000)
+            guard !Task.isCancelled else { return }
+            self?.copiedNowPlaying = false
+        }
+    }
+
+    var filteredStations: [Station] {
+        let q = stationFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return stations }
+        return stations.filter { $0.name.localizedCaseInsensitiveContains(q) }
+    }
+
+    func toggleFilter() {
+        if showingFilter {
+            closeFilter()
+        } else {
+            showingFilter = true
+        }
+    }
+
+    func closeFilter() {
+        stationFilter = ""
+        showingFilter = false
     }
 
     // MARK: Config file
@@ -199,6 +283,8 @@ final class AppModel: ObservableObject {
         stationsLoaded = false
         stationsError = nil
         stationsRetryAt = .distantPast
+        stationFilter = ""
+        showingFilter = false
         error = nil
         testMessage = nil
     }
@@ -236,10 +322,11 @@ final class AppModel: ObservableObject {
     // MARK: Settings editor
 
     func editSettings() {
-        refreshLoginItem()
+        refreshEnvironmentState()
         draft.load(from: config)
         browse = nil
         saveError = nil
+        installMessage = nil
         cancelTest()
         showingSettings = true
     }
@@ -267,6 +354,7 @@ final class AppModel: ObservableObject {
             browse = nil
             loadConfig(force: true)
             showingSettings = false
+            Task { await refresh() }
         } catch {
             saveError = error.localizedDescription
         }

@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-09
+
+### Added
+- Native macOS application bundle icon (`AppIcon.icns`), generated deterministically from CoreGraphics so Finder, Spotlight, Login Items, and Menu Bar System Settings display a proper squircle icon.
+- Right-click (or Control-click) quick menu on the menu bar icon: Now Playing summary, Copy Now Playing, Play/Pause, Stop, Previous/Next station, Mute/Unmute, Stations submenu, Open Panel, Settings, and Quit.
+- Station filter (`Command-F` or magnifying glass) and bounded scroll view for larger playlists, replacing the 60-station truncation cap.
+- One-click **Copy Now Playing** button next to the active station / stream title, plus keyboard shortcuts (`Space` Play/Pause, `[` / `]` Previous/Next station, `M` Mute, `Command-,` Settings, `Command-R` Reload).
+- Immediate status refresh when the Mac wakes from sleep (`NSWorkspace.didWakeNotification`).
+- Settings warns when the app runs outside `/Applications` or `~/Applications` and offers a one-click **Install in Applications** action.
+- Protocol and core test suite (`MPDBarTests`) runnable with Command Line Tools alone (no `XCTest` / full Xcode required), covering Mopidy JSON-RPC batch correlation, Cloudflare Access redirect detection, MPD framing and lossy UTF-8 decoding, config permissions (`0600`), and multi-scale icon rendering.
+
+### Fixed
+- `mpd-bar` from Homebrew now installs and keeps `MPDBar.app` synced inside `/Applications` (or `~/Applications`) instead of launching from the versioned Homebrew Cellar path, fixing **Open at login** (`SMAppService`) across upgrades and preventing macOS 27 / menu bar managers from hiding the icon.
+- Launching `mpd-bar` (or opening MPD Bar from Spotlight, Finder, or Raycast) while already running now opens the panel immediately instead of exiting silently, with an automatic floating panel fallback if the menu bar item is occluded.
+- Menu bar icons now ship exact `1x`, `2x`, and `3x` template representations on a symmetric `20x18` canvas with safe badge margins and optical glyph alignment, eliminating Retina downsampling blur and edge clipping.
+
 ## [0.5.1] - 2026-11-25
 
 ### Changed
@@ -149,7 +165,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Homebrew formula building from source, with a `brew services` launch agent.
 - CI on macOS: build, MPD integration test, formula install from HEAD.
 
-[Unreleased]: https://github.com/ts-sz/mpd-bar/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/ts-sz/mpd-bar/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/ts-sz/mpd-bar/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/ts-sz/mpd-bar/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/ts-sz/mpd-bar/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/ts-sz/mpd-bar/compare/v0.3.2...v0.4.0

@@ -9,13 +9,19 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            HStack(spacing: 6) {
                 Text("Settings").font(.system(size: 13, weight: .semibold))
+                Text("v\(Version.string)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
                 Spacer()
-                Button { m.closeEditor() } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .help("Close")
+                if m.config != nil {
+                    Button { m.closeEditor() } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .keyboardShortcut(.cancelAction)
+                        .help("Close")
+                }
             }
 
             Editor(m: m, draft: m.draft)
@@ -29,6 +35,9 @@ private struct Editor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if !m.isInApplicationsFolder {
+                locationWarningSection
+            }
             fileSection
             connectionSection
             playlistSection
@@ -58,6 +67,7 @@ private struct Editor: View {
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .font(.system(size: 11))
+                    .disabled(!m.isInApplicationsFolder)
                 Spacer()
                 Button { m.quit() } label: { Label("Quit", systemImage: "power").labelStyle(.titleAndIcon) }
                     .buttonStyle(.plain)
@@ -67,10 +77,29 @@ private struct Editor: View {
                     .help("Quit MPD Bar (Command-Q)")
             }
             if let msg = m.loginItemMessage { message(msg, ok: false) }
+            if let msg = m.installMessage { message(msg, ok: false) }
         }
     }
 
     // MARK: Sections
+
+    private var locationWarningSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Running outside Applications. Move MPD Bar to Applications for login item and menu bar support.",
+                  systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Install in Applications") { m.installInApplications() }
+                .controlSize(.small)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.orange.opacity(0.12))
+        )
+    }
 
     private var fileSection: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -90,14 +119,17 @@ private struct Editor: View {
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if m.configExists {
-                HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                if m.configExists {
                     Button("Open") { m.openConfig() }
                     Button("Reveal") { m.revealConfig() }
                     Button("Reload") { Task { await m.reloadConfig() } }
+                        .keyboardShortcut("r", modifiers: .command)
+                } else {
+                    Button("Create config file") { m.createConfig() }
                 }
-                .controlSize(.small)
             }
+            .controlSize(.small)
         }
     }
 

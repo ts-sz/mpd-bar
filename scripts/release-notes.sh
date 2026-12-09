@@ -52,9 +52,10 @@ The format is in the [README](https://github.com/${REPO}#config-file). The app r
 \`\`\`bash
 brew update
 brew upgrade mpd-bar
+mpd-bar                          # refreshes /Applications/MPDBar.app and restarts the running copy
 \`\`\`
 
-Quit MPD Bar (**Quit** or Command-Q) and run \`mpd-bar\` again. Coming from 0.4.x, which ran as a
+Coming from 0.4.x, which ran as a
 \`brew services\` service, remove that service once:
 
 \`\`\`bash

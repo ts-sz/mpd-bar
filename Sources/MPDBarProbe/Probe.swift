@@ -16,7 +16,8 @@ struct Probe {
            mpdbar-probe init [--config PATH]            write a template config file
            mpdbar-probe playlists [WORD] [--config PATH] list the server's playlists, WORD filters
            mpdbar-probe use NAME [--config PATH]        pick a playlist, saved in the config file
-           mpdbar-probe render-icons DIR                write the menu bar icons as PNG
+           mpdbar-probe render-icons DIR                write the menu bar and app icons as PNG
+           mpdbar-probe render-iconset DIR.iconset      write the macOS AppIcon.iconset PNGs
            mpdbar-probe (--mopidy URL | --mpd HOST[:PORT]) (--playlist NAME [--write] | playlists)
     config: \(ConfigFile.display(ConfigFile.defaultURL)) (override with --config or MPDBAR_CONFIG)
     env:    CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET, MPD_PASSWORD (with --mopidy / --mpd)
@@ -48,7 +49,7 @@ struct Probe {
             i += 1
         }
         let command = words.first ?? "check"
-        guard ["check", "init", "playlists", "use", "render-icons"].contains(command) else {
+        guard ["check", "init", "playlists", "use", "render-icons", "render-iconset"].contains(command) else {
             print("unknown command \"\(command)\"\n")
             print(usage)
             exit(2)
@@ -68,10 +69,24 @@ struct Probe {
                     guard let png = MenuBarIcon.png(b) else { fail("cannot render the \(b.rawValue) icon") }
                     try png.write(to: dir.appendingPathComponent("menubar-\(b.rawValue).png"))
                 }
+                guard let appPNG = AppIcon.png(pixels: 512) else { fail("cannot render app icon") }
+                try appPNG.write(to: dir.appendingPathComponent("app-icon.png"))
             } catch {
                 fail(error.localizedDescription)
             }
-            print("Wrote \(MenuBarIcon.Badge.allCases.count) icons to \(dir.path)")
+            print("Wrote \(MenuBarIcon.Badge.allCases.count + 1) icons to \(dir.path)")
+            exit(0)
+        }
+
+        if command == "render-iconset" {
+            guard words.count > 1 else { print(usage); exit(2) }
+            let dir = URL(fileURLWithPath: (words[1] as NSString).expandingTildeInPath, isDirectory: true)
+            do {
+                try AppIcon.writeIconset(to: dir)
+            } catch {
+                fail(error.localizedDescription)
+            }
+            print("Wrote iconset to \(dir.path)")
             exit(0)
         }
 

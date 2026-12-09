@@ -4,9 +4,9 @@ Operational manual for AI coding agents working on this repository.
 
 ## What this product is
 
-A macOS 13+ menu bar app (SwiftUI `MenuBarExtra`, window style) that remote-controls a
+A macOS 13+ menu bar app (native `NSStatusItem` + `NSPopover` hosting SwiftUI views) that remote-controls a
 web radio playlist on a music server, distributed as a Homebrew formula that builds
-from source.
+from source and installs `MPDBar.app` into `/Applications` (or `~/Applications`).
 
 Design properties to preserve:
 
@@ -34,17 +34,19 @@ Design properties to preserve:
 ## Layout
 
 ```
-Package.swift                  SwiftPM, macOS 13, three targets
-Sources/MPDBarCore/            backends, models, config file (no UI)
+Package.swift                  SwiftPM, macOS 13, four targets
+Sources/MPDBarCore/            backends, models, config file, icons (no SwiftUI)
   Models.swift                 Station, PlaylistRef, PlayerStatus, PlayerError, PlayerBackend protocol
   Config.swift                 AppConfig (JSON schema, validation, makeBackend), ConfigFile (path, load, write 0600)
   MopidyBackend.swift          JSON-RPC 2.0 batches over URLSession
   MPDBackend.swift             MPDClient (one short TCP session per command list) + MPDBackend
-  MenuBarIcon.swift            radio symbol + state badge (play / pause / mute), template image, 3x bitmap
-Sources/MPDBar/                the app: AppModel (polling, actions), views
+  MenuBarIcon.swift            radio symbol + state badge (1x/2x/3x template) + AppIcon squircle iconset renderer
+Sources/MPDBar/                the app: NSStatusItem + NSPopover controller, AppModel (polling, actions), views
+  AppLocation.swift            /Applications & ~/Applications check, atomic install, single-instance handoff
   ConfigDraft.swift            ConnectionMode presets, ConfigDraft (panel draft -> AppConfig), PlaylistBrowser
-Sources/MPDBarProbe/           mpdbar-probe: check, init, playlists [WORD], use NAME, render-icons DIR; used by CI
-Resources/Info.plist           bundle metadata (LSUIElement, macOS 13)
+Sources/MPDBarProbe/           mpdbar-probe: check, init, playlists [WORD], use NAME, render-icons, render-iconset; used by CI
+Sources/MPDBarTests/           standalone protocol, config, and icon test suite (runs with CLT alone, Swift 5 & 6)
+Resources/Info.plist           bundle metadata (LSUIElement, AppIcon, macOS 13)
 scripts/bundle.sh              build MPDBar.app + mpdbar-probe; --install; UNIVERSAL=1
 scripts/check-version.sh       tag vs Info.plist vs Models.swift vs CHANGELOG
 scripts/release-notes.sh       release page body (changes, install, upgrade, checksums)
@@ -68,7 +70,7 @@ build/mpdbar-probe --mpd 127.0.0.1:6600 --playlist NAME
 build/mpdbar-probe --config FILE.json      # same path as the app
 ```
 
-CI (`macos-14`) builds everything, starts a local MPD with a null audio output and a
+CI (`macos-15`) builds everything, runs `MPDBarTests`, starts a local MPD with a null audio output and a
 two-station playlist, runs the probe read-only, then with `--write`, checks the
 unknown-playlist error, the config file path (`init`, load, a missing key, mode 600),
 `playlists` and `use` (config file and flag modes), renders the menu bar icons (artifact `menubar-icons`, check it after any icon change),

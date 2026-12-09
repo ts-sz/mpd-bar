@@ -28,11 +28,12 @@ previous and next station, volume, and one button per station.
 brew tap ts-sz/mpd-bar https://github.com/ts-sz/mpd-bar
 brew trust ts-sz/mpd-bar          # recent Homebrew refuses third-party taps until trusted
 brew install ts-sz/mpd-bar/mpd-bar
-mpd-bar                          # opens the app
+mpd-bar                          # installs MPDBar.app into /Applications (or ~/Applications) and opens it
 ```
 
 To start it at every login, turn on **Open at login** at the bottom of Settings (it shows up in
-System Settings > General > Login Items). MPD Bar is a normal app, not a `brew services` service.
+System Settings > General > Login Items). Running `mpd-bar` again while it is already open pops
+its panel up; right-clicking the menu bar icon opens a quick playback and station menu.
 
 Homebrew builds the app on your Mac from source, so it needs the Xcode Command Line Tools
 (`xcode-select --install`). A locally built app opens without any Gatekeeper prompt.
@@ -43,9 +44,8 @@ Homebrew builds the app on your Mac from source, so it needs the Xcode Command L
 ```bash
 brew update
 brew upgrade mpd-bar
+mpd-bar                          # refreshes /Applications/MPDBar.app and restarts the running copy
 ```
-
-Quit MPD Bar (**Quit** at the bottom of the panel, or Command-Q) and run `mpd-bar` again.
 
 **From 0.4.x**, which ran as a `brew services` service: remove that service once, before or after
 upgrading, so the app does not start twice:
@@ -220,7 +220,6 @@ mpdbar-probe --mpd localhost:6600 --playlist radios --write
 | Message in the panel | Cause |
 |---|---|
 | `Config error: "playlist" is empty.` | Pick one in the panel (**Browse...**), or `mpdbar-probe playlists` then `mpdbar-probe use NAME` |
-| `Showing 60 of N.` under the stations | The playlist has more tracks than the one-click grid can show; a search view is planned |
 | `Config error: missing key "mopidy.url".` | The file does not match the format above; the message names the key |
 | `Access denied. Check the Cloudflare Access client ID and secret.` | Wrong token, or the token is not in a Service Auth policy of the Access application |
 | `Playlist "x" not found. Available: ...` | The name does not match a stored playlist; pick one from the list |

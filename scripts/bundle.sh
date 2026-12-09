@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build MPDBar.app and mpdbar-probe from source.
 #   scripts/bundle.sh                  build into build/ (host architecture)
-#   scripts/bundle.sh --install        also copy the app to ~/Applications and launch it
+#   scripts/bundle.sh --install        also copy the app to /Applications (or ~/Applications) and launch it
 #   UNIVERSAL=1 scripts/bundle.sh      universal binaries (arm64 + x86_64), as releases do
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -18,20 +18,37 @@ swiftb --product mpdbar-probe
 BIN="$(swiftb --show-bin-path)"
 
 APP="build/MPDBar.app"
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+ICONSET="build/AppIcon.iconset"
+rm -rf "$APP" "$ICONSET"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/MPDBar" "$APP/Contents/MacOS/MPDBar"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp "$BIN/mpdbar-probe" build/mpdbar-probe
+
+build/mpdbar-probe render-iconset "$ICONSET" >/dev/null
+/usr/bin/iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+rm -rf "$ICONSET"
+
+xattr -cr "$APP" build/mpdbar-probe 2>/dev/null || true
 codesign --force -s - "$APP" >/dev/null
 codesign --force -s - build/mpdbar-probe >/dev/null
 echo "Built $APP and build/mpdbar-probe ($(lipo -archs "$APP/Contents/MacOS/MPDBar"))"
 
 if [[ "${1:-}" == "--install" ]]; then
+  if [[ -w "/Applications" && ( ! -e "/Applications/MPDBar.app" || -w "/Applications/MPDBar.app" ) ]]; then
+    DEST="/Applications/MPDBar.app"
+  else
+    mkdir -p "$HOME/Applications"
+    DEST="$HOME/Applications/MPDBar.app"
+  fi
+  osascript -e 'quit app "MPDBar"' >/dev/null 2>&1 || true
   pkill -x MPDBar 2>/dev/null || true
-  mkdir -p "$HOME/Applications"
-  rm -rf "$HOME/Applications/MPDBar.app"
-  cp -R "$APP" "$HOME/Applications/MPDBar.app"
-  open "$HOME/Applications/MPDBar.app"
-  echo "Installed to ~/Applications/MPDBar.app"
+  rm -rf "$DEST"
+  cp -RX "$APP" "$DEST"
+  xattr -cr "$DEST" 2>/dev/null || true
+  codesign --force -s - "$DEST" >/dev/null
+  LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+  [[ -x "$LSREG" ]] && "$LSREG" -f "$DEST" >/dev/null 2>&1 || true
+  open "$DEST"
+  echo "Installed to $DEST"
 fi

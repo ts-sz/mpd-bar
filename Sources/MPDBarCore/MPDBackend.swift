@@ -21,7 +21,7 @@ final class OnceFlag: @unchecked Sendable {
 }
 
 /// A single TCP session with an MPD server, line protocol.
-final class MPDConnection: @unchecked Sendable {
+package final class MPDConnection: @unchecked Sendable {
     private let connection: NWConnection
     private let queue = DispatchQueue(label: "mpd-bar.mpd")
     private var buffer = Data()
@@ -116,7 +116,7 @@ final class MPDConnection: @unchecked Sendable {
     }
 
     /// Looks at the last line only, so a long answer is not decoded again on every chunk.
-    static func isComplete(_ data: Data) -> Bool {
+    package static func isComplete(_ data: Data) -> Bool {
         guard data.last == 0x0A else { return false }
         let body = data.dropLast()
         let start = body.lastIndex(of: 0x0A).map { body.index(after: $0) } ?? body.startIndex
@@ -125,7 +125,7 @@ final class MPDConnection: @unchecked Sendable {
     }
 
     /// Lossy decoding: one invalid byte in a tag must not stall every poll until the watchdog.
-    static func lines(_ data: Data) -> [String] {
+    package static func lines(_ data: Data) -> [String] {
         String(decoding: data, as: UTF8.self)
             .split(separator: "\n", omittingEmptySubsequences: false).dropLast().map(String.init)
     }

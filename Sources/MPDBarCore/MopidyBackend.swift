@@ -7,9 +7,11 @@ public final class MopidyBackend: PlayerBackend {
     private let endpoint: URL
     private let headers: [String: String]
     private let playlist: String
+    private let urlSession: URLSession
     private var playlistURI: String?
 
-    public init(baseURL: String, playlist: String, cfClientID: String?, cfClientSecret: String?) throws {
+    public init(baseURL: String, playlist: String, cfClientID: String?, cfClientSecret: String?,
+                session: URLSession? = nil) throws {
         var s = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         while s.hasSuffix("/") { s.removeLast() }
         if !s.hasSuffix("/mopidy/rpc") { s += "/mopidy/rpc" }
@@ -25,11 +27,12 @@ public final class MopidyBackend: PlayerBackend {
         }
         headers = h
         self.playlist = playlist
+        self.urlSession = session ?? Self.defaultSession
     }
 
     /// Own session: no cache, no waiting for connectivity, and a hard cap per request, so a
     /// half-open connection after sleep fails in seconds instead of holding the queue.
-    private static let session: URLSession = {
+    private static let defaultSession: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = 8
         c.timeoutIntervalForResource = 12
@@ -54,7 +57,7 @@ public final class MopidyBackend: PlayerBackend {
         let data: Data
         let resp: URLResponse
         do {
-            (data, resp) = try await Self.session.data(for: req)
+            (data, resp) = try await urlSession.data(for: req)
         } catch {
             throw PlayerError.unreachable(error.localizedDescription)
         }

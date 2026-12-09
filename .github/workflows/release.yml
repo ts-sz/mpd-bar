@@ -41,7 +41,9 @@ jobs:
         run: |
           lipo -archs build/MPDBar.app/Contents/MacOS/MPDBar | grep -q arm64
           lipo -archs build/MPDBar.app/Contents/MacOS/MPDBar | grep -q x86_64
-          codesign --verify --verbose build/MPDBar.app
+          test -s build/MPDBar.app/Contents/Resources/AppIcon.icns
+          /usr/bin/plutil -lint build/MPDBar.app/Contents/Info.plist
+          codesign --verify --deep --strict --verbose build/MPDBar.app
           set +e; build/mpdbar-probe >/dev/null 2>&1; code=$?; set -e
           [ "$code" -eq 2 ]
 
